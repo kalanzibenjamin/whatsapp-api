@@ -27,15 +27,6 @@ async function autotypingCommand(sock, chatId, message) {
         if (!message.key.fromMe && !isOwner) {
             await sock.sendMessage(chatId, {
                 text: '❌ This command is only available for the owner!',
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,
-                    forwardedNewsletterMessageInfo: {
-                        newsletterJid: '120363161513685998@newsletter',
-                        newsletterName: 'Clareon',
-                        serverMessageId: -1
-                    }
-                }
             });
             return;
         }
@@ -58,15 +49,6 @@ async function autotypingCommand(sock, chatId, message) {
             } else {
                 await sock.sendMessage(chatId, {
                     text: '❌ Invalid option! Use: .autotyping on/off',
-                    contextInfo: {
-                        forwardingScore: 1,
-                        isForwarded: true,
-                        forwardedNewsletterMessageInfo: {
-                            newsletterJid: '120363161513685998@newsletter',
-                            newsletterName: 'Clareon',
-                            serverMessageId: -1
-                        }
-                    }
                 });
                 return;
             }
@@ -81,30 +63,12 @@ async function autotypingCommand(sock, chatId, message) {
         // Send confirmation message
         await sock.sendMessage(chatId, {
             text: `✅ Auto-typing has been ${config.enabled ? 'enabled' : 'disabled'}!`,
-            contextInfo: {
-                forwardingScore: 1,
-                isForwarded: true,
-                forwardedNewsletterMessageInfo: {
-                    newsletterJid: '120363161513685998@newsletter',
-                    newsletterName: 'Clareon',
-                    serverMessageId: -1
-                }
-            }
         });
         
     } catch (error) {
         console.error('Error in autotyping command:', error);
         await sock.sendMessage(chatId, {
             text: '❌ Error processing command!',
-            contextInfo: {
-                forwardingScore: 1,
-                isForwarded: true,
-                forwardedNewsletterMessageInfo: {
-                    newsletterJid: '120363161513685998@newsletter',
-                    newsletterName: 'Clareon',
-                    serverMessageId: -1
-                }
-            }
         });
     }
 }
@@ -127,11 +91,7 @@ async function handleAutotypingForMessage(sock, chatId, userMessage) {
             // First subscribe to presence updates for this chat
             await sock.presenceSubscribe(chatId);
             
-            // Send available status first
-            await sock.sendPresenceUpdate('available', chatId);
-            await new Promise(resolve => setTimeout(resolve, 500));
-            
-            // Then send the composing status
+            // Send the composing status without marking the account online
             await sock.sendPresenceUpdate('composing', chatId);
             
             // Simulate typing time based on message length with increased minimum time

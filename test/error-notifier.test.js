@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { installErrorReplyRouting, isErrorReply } = require('../lib/errorNotifier')
+const { installErrorReplyRouting, isErrorReply, sendDirectMessage } = require('../lib/errorNotifier')
 
 test('error replies are sent to the linked account self-chat and marked unread', async () => {
     const sentMessages = []
@@ -68,5 +68,27 @@ test('normal replies remain in their original chat and error replies are recogni
         chatId: '15550000000@s.whatsapp.net',
         content: { text: '✅ Done.' },
         options: { quoted: 'original' }
+    }])
+})
+
+test('direct messages bypass error reply routing', async () => {
+    const sentMessages = []
+    const sock = {
+        user: { id: '15551234567@s.whatsapp.net' },
+        async sendMessage(chatId, content, options) {
+            sentMessages.push({ chatId, content, options })
+            return { key: { id: 'direct-1' } }
+        }
+    }
+    installErrorReplyRouting(sock)
+
+    await sendDirectMessage(sock, '15550000000@s.whatsapp.net', {
+        text: '❌ The verification code is incorrect. Please try again.'
+    }, { quoted: 'verification-message' })
+
+    assert.deepEqual(sentMessages, [{
+        chatId: '15550000000@s.whatsapp.net',
+        content: { text: '❌ The verification code is incorrect. Please try again.' },
+        options: { quoted: 'verification-message' }
     }])
 })

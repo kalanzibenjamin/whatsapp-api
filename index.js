@@ -55,6 +55,7 @@ const { startWebServer } = require('./web')
 const projectFeatures = require('./projects/features')
 const verification = require('./projects/verification')
 const { installErrorReplyRouting } = require('./lib/errorNotifier')
+const { runWithCommandPresence, runWithPresence } = require('./lib/presence')
 
 // Initialize store
 store.readFromFile()
@@ -101,46 +102,14 @@ const botStatus = {
     qrCode: null
 }
 
-function getPublicVerificationStatus() {
-    let reason = 'ready'
-    const testMode = verification.isTestMode()
-    if (!projectFeatures.isEnabled('verification')) {
-        reason = 'verification_disabled'
-    } else if (!botStatus.connected || !botStatus.registered) {
-        reason = 'whatsapp_disconnected'
-    } else if (!botStatus.botPhoneNumber) {
-        reason = 'linked_number_unavailable'
-    } else if (testMode) {
-        reason = 'test_mode'
-    } else if (!verification.isBackendConfigured()) {
-        reason = 'backend_not_configured'
-    }
-
-    const available = reason === 'ready' || reason === 'test_mode'
-    return {
-        available,
-        reason,
-        testMode,
-        destinationPhoneNumber: available ? botStatus.botPhoneNumber : null
-    }
-}
-
-function createSiteVerificationRequest(phoneNumber) {
-    const status = getPublicVerificationStatus()
-    if (!status.available) {
-        throw Object.assign(new Error('Verification is not available right now.'), { statusCode: 503 })
-    }
-    return verification.createSiteVerificationRequest(phoneNumber, status.destinationPhoneNumber)
-}
-
-startWebServer({
+const webServer = startWebServer({
     getStatus: () => ({ ...botStatus }),
-    getPublicVerificationStatus,
-    createSiteVerificationRequest,
-    normalizePhoneNumber: verification.normalizePhoneNumber,
     getFeatureCatalog: projectFeatures.getFeatureCatalog,
     updateFeatures: projectFeatures.updateFeatures,
     getPendingVerificationCount: verification.getPendingCount,
+    getVerificationStatus: verification.getVerificationStatus,
+    getRequestStatus: verification.getRequestStatus,
+    cancelVerificationRequest: verification.cancelVerificationRequest,
     createVerificationRequest: verification.createVerificationRequest,
     isBackendAuthorized: verification.isBackendAuthorized,
     async requestPairingCode(number) {
@@ -204,7 +173,7 @@ async function startXeonBotInc() {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
             },
-            markOnlineOnConnect: true,
+            markOnlineOnConnect: false,
             generateHighQualityLinkPreview: true,
             syncFullHistory: false,
             getMessage: async (key) => {
@@ -244,7 +213,11 @@ async function startXeonBotInc() {
                 }
                 return;
             }
-            if (chatUpdate.type === 'notify' && await verification.handleVerificationMessage(XeonBotInc, mek)) {
+            if (chatUpdate.type === 'notify' && verification.isVerificationMessage(mek)) {
+                await runWithPresence(
+                    XeonBotInc,
+                    () => verification.handleVerificationMessage(XeonBotInc, mek)
+                )
                 return
             }
             // In private mode, only block non-group messages (allow groups for moderation)
@@ -270,22 +243,17 @@ async function startXeonBotInc() {
             }
 
             try {
-                await handleMessages(XeonBotInc, chatUpdate, true)
+                await runWithCommandPresence(
+                    XeonBotInc,
+                    mek,
+                    () => handleMessages(XeonBotInc, chatUpdate, true)
+                )
             } catch (err) {
                 console.error("Error in handleMessages:", err)
                 // Only try to send error message if we have a valid chatId
                 if (mek.key && mek.key.remoteJid) {
                     await XeonBotInc.sendMessage(mek.key.remoteJid, {
-                        text: '❌ An error occurred while processing your message.',
-                        contextInfo: {
-                            forwardingScore: 1,
-                            isForwarded: true,
-                            forwardedNewsletterMessageInfo: {
-                                newsletterJid: '120363161513685998@newsletter',
-                                newsletterName: 'Clareon',
-                                serverMessageId: -1
-                            }
-                        }
+                        text: '❌ An error occurred while processing your message.'
                     }).catch(console.error);
                 }
             }
@@ -389,7 +357,7 @@ async function startXeonBotInc() {
             try {
                 botStatus.qrCode = await QRCode.toDataURL(qr, { width: 280, margin: 2 })
                 if (shouldAnnounceQr) {
-                    console.log(chalk.yellow('WhatsApp QR is available in the Clareon admin panel.'))
+                    console.log(chalk.yellow('WhatsApp QR is available through the Clareon status API.'))
                 }
             } catch (error) {
                 botStatus.qrCode = null
@@ -408,16 +376,7 @@ async function startXeonBotInc() {
             try {
                 const botNumber = XeonBotInc.user.id.split(':')[0] + '@s.whatsapp.net';
                 await XeonBotInc.sendMessage(botNumber, {
-                    text: `🤖 Bot Connected Successfully!\n\n⏰ Time: ${new Date().toLocaleString()}\n✅ Status: Online and Ready!\n\n✅Make sure to join below channel`,
-                    contextInfo: {
-                        forwardingScore: 1,
-                        isForwarded: true,
-                        forwardedNewsletterMessageInfo: {
-                            newsletterJid: '120363161513685998@newsletter',
-                            newsletterName: 'Clareon',
-                            serverMessageId: -1
-                        }
-                    }
+                    text: `🤖 Bot Connected Successfully!\n\n⏰ Time: ${new Date().toLocaleString()}\n✅ Status: Online and Ready!`
                 });
             } catch (error) {
                 console.error('Error sending connection message:', error.message)
@@ -426,10 +385,7 @@ async function startXeonBotInc() {
             await delay(1999)
             console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${global.botname || 'CLAREON'} ]`)}\n\n`))
             console.log(chalk.cyan(`< ================================================== >`))
-            console.log(chalk.magenta(`\n${global.themeemoji || '•'} YT CHANNEL: MR UNIQUE HACKER`))
-            console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB: mrunqiuehacker`))
             console.log(chalk.magenta(`${global.themeemoji || '•'} WA NUMBER: ${owner}`))
-            console.log(chalk.magenta(`${global.themeemoji || '•'} CREDIT: MR UNIQUE HACKER`))
             console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`))
             console.log(chalk.blue(`Bot Version: ${settings.version}`))
         }
@@ -564,6 +520,17 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (err) => {
     console.error('Unhandled Rejection:', err)
 })
+
+async function gracefulShutdown(signal) {
+    console.log(`[shutdown] Received ${signal}.`)
+    await verification.shutdown()
+    currentSocket?.end?.(new Error('Graceful shutdown'))
+    await new Promise(resolve => webServer.close(resolve))
+    process.exit(0)
+}
+
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'))
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'))
 
 let file = require.resolve(__filename)
 fs.watchFile(file, () => {
