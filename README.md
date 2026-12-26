@@ -106,6 +106,8 @@ X-Clareon-Service-Token: <CLAREON_SERVICE_TOKEN>
 | `GET` | `/api/whatsapp/features` | Read feature switches and pending verification count |
 | `PUT` | `/api/whatsapp/features` | Update feature switches |
 | `GET` | `/api/whatsapp/verification/status` | Verification queue, callback, attempt, and success metrics |
+| `GET` | `/api/whatsapp/verification/config` | Read runtime verification settings and setting constraints |
+| `PUT` | `/api/whatsapp/verification/config` | Update runtime verification settings |
 | `GET` | `/api/whatsapp/verifications/{requestId}` | Read one request's lifecycle status |
 | `DELETE` | `/api/whatsapp/verifications/{requestId}` | Cancel an active request |
 | `POST` | `/api/projects/verifications` | Create a backend verification request |
@@ -223,7 +225,7 @@ The request:
 
 ## Verification safeguards
 
-Clareon applies the following safeguards to verification messages:
+Clareon applies the following configurable safeguards to verification messages:
 
 - The sender number must match the active request phone number.
 - The submitted code must match the stored HMAC digest.
@@ -241,7 +243,38 @@ Clareon applies the following safeguards to verification messages:
 - Monitoring alerts are sent to the backend at configured thresholds.
 - Shutdown waits for active verification work and saves state.
 
-Defaults:
+### Managing settings from your super-admin site
+
+The settings API is intended to be called by your backend, not directly from browser code. Keep `CLAREON_SERVICE_TOKEN` on the server and proxy the requests through an authenticated super-admin endpoint.
+
+Read the active settings and their validation metadata:
+
+```http
+GET <WHATSAPP_SERVICE_URL>/api/whatsapp/verification/config
+X-Clareon-Service-Token: <WHATSAPP_SERVICE_TOKEN>
+```
+
+Update one or more settings:
+
+```http
+PUT <WHATSAPP_SERVICE_URL>/api/whatsapp/verification/config
+X-Clareon-Service-Token: <WHATSAPP_SERVICE_TOKEN>
+Content-Type: application/json
+
+{
+  "settings": {
+    "attemptLimit": 4,
+    "cooldownMs": 3000,
+    "wrongCodeMessage": "❌ That code is not correct. Please try again."
+  }
+}
+```
+
+The response includes the active `settings` and a `schema` containing each setting's type, label, and numeric limits where applicable. Updates are validated, applied immediately, and saved in `PROJECTS_DATA_DIR/verification-config.json`. Only changed values are persisted; environment values provide the initial defaults. Invalid or unknown settings return HTTP `400`.
+
+`CLAREON_SERVICE_TOKEN`, backend credentials and URLs, callback path, and filesystem paths remain deployment-managed and are not editable through this API.
+
+The environment values below provide bootstrap defaults when no saved override exists:
 
 ```env
 CLAREON_VERIFICATION_ATTEMPT_LIMIT=5
@@ -260,7 +293,7 @@ CLAREON_VERIFICATION_ALERT_CALLBACK_FAILURE_THRESHOLD=3
 CLAREON_VERIFICATION_ALERT_QUEUE_THRESHOLD=50
 ```
 
-When `CLAREON_VERIFICATION_JITTER_MS` is unset, matching verifications wait a random `500–1500 ms` before callback processing. Set it to `0` only when deterministic timing is required.
+When `CLAREON_VERIFICATION_JITTER_MS` is unset, matching verifications wait a random `500–1500 ms` before callback processing. Set it to `0` only when deterministic timing is required. Runtime updates through the settings API take precedence over these environment defaults.
 
 The following response messages are configurable:
 

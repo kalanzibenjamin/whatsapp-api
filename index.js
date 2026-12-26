@@ -108,6 +108,8 @@ const webServer = startWebServer({
     updateFeatures: projectFeatures.updateFeatures,
     getPendingVerificationCount: verification.getPendingCount,
     getVerificationStatus: verification.getVerificationStatus,
+    getVerificationConfig: verification.getVerificationConfig,
+    updateVerificationConfig: verification.updateVerificationConfig,
     getRequestStatus: verification.getRequestStatus,
     cancelVerificationRequest: verification.cancelVerificationRequest,
     createVerificationRequest: verification.createVerificationRequest,

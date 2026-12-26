@@ -1,7 +1,7 @@
 const crypto = require('crypto')
 const http = require('http')
 
-const maxBodyBytes = 1024
+const maxBodyBytes = 16 * 1024
 
 function sendJson(response, statusCode, data) {
     response.writeHead(statusCode, {
@@ -101,6 +101,8 @@ function startWebServer(control) {
             (request.method === 'GET' && url.pathname === '/api/whatsapp/status') ||
             (request.method === 'GET' && url.pathname === '/api/whatsapp/features') ||
             (request.method === 'GET' && url.pathname === '/api/whatsapp/verification/status') ||
+            (request.method === 'GET' && url.pathname === '/api/whatsapp/verification/config') ||
+            (request.method === 'PUT' && url.pathname === '/api/whatsapp/verification/config') ||
             (request.method === 'GET' && verificationRoute) ||
             (request.method === 'DELETE' && verificationRoute) ||
             (request.method === 'PUT' && url.pathname === '/api/whatsapp/features') ||
@@ -130,6 +132,24 @@ function startWebServer(control) {
 
         if (request.method === 'GET' && url.pathname === '/api/whatsapp/verification/status') {
             sendJson(response, 200, control.getVerificationStatus())
+            return
+        }
+
+        if (request.method === 'GET' && url.pathname === '/api/whatsapp/verification/config') {
+            sendJson(response, 200, control.getVerificationConfig())
+            return
+        }
+
+        if (request.method === 'PUT' && url.pathname === '/api/whatsapp/verification/config') {
+            try {
+                const body = await readJson(request)
+                sendJson(response, 200, control.updateVerificationConfig(body?.settings))
+            } catch (error) {
+                if (!error.statusCode) console.error('[verification] Could not update configuration:', error)
+                sendJson(response, error.statusCode || 500, {
+                    error: error.statusCode ? error.message : 'Could not update verification configuration.'
+                })
+            }
             return
         }
 

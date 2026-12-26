@@ -192,23 +192,20 @@ test('the public flow creates a code and verifies only the matching sender', asy
 })
 
 test('wrong-code attempts are cooled down and blocked after the configured limit', async t => {
-    const previousLimit = process.env.CLAREON_VERIFICATION_ATTEMPT_LIMIT
-    const previousCooldown = process.env.CLAREON_VERIFICATION_COOLDOWN_MS
-    const previousBlock = process.env.CLAREON_VERIFICATION_BLOCK_DURATION_MS
-    const previousWrongMessage = process.env.CLAREON_VERIFICATION_WRONG_CODE_MESSAGE
-    process.env.CLAREON_VERIFICATION_ATTEMPT_LIMIT = '2'
-    process.env.CLAREON_VERIFICATION_COOLDOWN_MS = '0'
-    process.env.CLAREON_VERIFICATION_BLOCK_DURATION_MS = '60000'
-    process.env.CLAREON_VERIFICATION_WRONG_CODE_MESSAGE = 'Custom wrong-code reply'
+    const previousConfig = verification.getVerificationConfig().settings
+    verification.updateVerificationConfig({
+        attemptLimit: 2,
+        cooldownMs: 0,
+        blockDurationMs: 60000,
+        wrongCodeMessage: 'Custom wrong-code reply'
+    })
     t.after(() => {
-        if (previousLimit === undefined) delete process.env.CLAREON_VERIFICATION_ATTEMPT_LIMIT
-        else process.env.CLAREON_VERIFICATION_ATTEMPT_LIMIT = previousLimit
-        if (previousCooldown === undefined) delete process.env.CLAREON_VERIFICATION_COOLDOWN_MS
-        else process.env.CLAREON_VERIFICATION_COOLDOWN_MS = previousCooldown
-        if (previousBlock === undefined) delete process.env.CLAREON_VERIFICATION_BLOCK_DURATION_MS
-        else process.env.CLAREON_VERIFICATION_BLOCK_DURATION_MS = previousBlock
-        if (previousWrongMessage === undefined) delete process.env.CLAREON_VERIFICATION_WRONG_CODE_MESSAGE
-        else process.env.CLAREON_VERIFICATION_WRONG_CODE_MESSAGE = previousWrongMessage
+        verification.updateVerificationConfig({
+            attemptLimit: previousConfig.attemptLimit,
+            cooldownMs: previousConfig.cooldownMs,
+            blockDurationMs: previousConfig.blockDurationMs,
+            wrongCodeMessage: previousConfig.wrongCodeMessage
+        })
     })
 
     verification.createVerificationRequest({
@@ -247,15 +244,16 @@ test('wrong-code attempts are cooled down and blocked after the configured limit
 })
 
 test('verification requests support status, cancellation, and per-phone creation limits', async t => {
-    const previousLimit = process.env.CLAREON_VERIFICATION_CREATION_LIMIT
-    const previousWindow = process.env.CLAREON_VERIFICATION_CREATION_WINDOW_MS
-    process.env.CLAREON_VERIFICATION_CREATION_LIMIT = '1'
-    process.env.CLAREON_VERIFICATION_CREATION_WINDOW_MS = '60000'
+    const previousConfig = verification.getVerificationConfig().settings
+    verification.updateVerificationConfig({
+        creationLimit: 1,
+        creationWindowMs: 60000
+    })
     t.after(() => {
-        if (previousLimit === undefined) delete process.env.CLAREON_VERIFICATION_CREATION_LIMIT
-        else process.env.CLAREON_VERIFICATION_CREATION_LIMIT = previousLimit
-        if (previousWindow === undefined) delete process.env.CLAREON_VERIFICATION_CREATION_WINDOW_MS
-        else process.env.CLAREON_VERIFICATION_CREATION_WINDOW_MS = previousWindow
+        verification.updateVerificationConfig({
+            creationLimit: previousConfig.creationLimit,
+            creationWindowMs: previousConfig.creationWindowMs
+        })
     })
 
     verification.createVerificationRequest({
@@ -382,6 +380,8 @@ test('service and backend routes enforce their separate authentication', async (
         updateFeatures: features.updateFeatures,
         getPendingVerificationCount: verification.getPendingCount,
         getVerificationStatus: verification.getVerificationStatus,
+        getVerificationConfig: verification.getVerificationConfig,
+        updateVerificationConfig: verification.updateVerificationConfig,
         getRequestStatus: verification.getRequestStatus,
         cancelVerificationRequest: verification.cancelVerificationRequest,
         createVerificationRequest: verification.createVerificationRequest,
@@ -430,6 +430,44 @@ test('service and backend routes enforce their separate authentication', async (
             headers: serviceAuth
         })
         assert.equal(verificationStatus.status, 200)
+
+        const unauthenticatedConfig = await fetch(`${origin}/api/whatsapp/verification/config`)
+        assert.equal(unauthenticatedConfig.status, 401)
+
+        const configResponse = await fetch(`${origin}/api/whatsapp/verification/config`, {
+            headers: serviceAuth
+        })
+        assert.equal(configResponse.status, 200)
+        const config = await configResponse.json()
+        assert.equal(typeof config.settings.attemptLimit, 'number')
+        assert.equal(config.schema.attemptLimit.min, 1)
+
+        const configUpdate = await fetch(`${origin}/api/whatsapp/verification/config`, {
+            method: 'PUT',
+            headers: { ...serviceAuth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings: { attemptLimit: 4, wrongCodeMessage: 'Please retry.' } })
+        })
+        assert.equal(configUpdate.status, 200)
+        assert.equal((await configUpdate.json()).settings.attemptLimit, 4)
+        assert.equal(JSON.parse(fs.readFileSync(
+            path.join(dataDirectory, 'verification-config.json'),
+            'utf8'
+        )).attemptLimit, 4)
+
+        const invalidConfigUpdate = await fetch(`${origin}/api/whatsapp/verification/config`, {
+            method: 'PUT',
+            headers: { ...serviceAuth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings: { attemptLimit: 99, unknownSetting: true } })
+        })
+        assert.equal(invalidConfigUpdate.status, 400)
+        assert.equal(verification.getVerificationConfig().settings.attemptLimit, 4)
+
+        const unknownConfigUpdate = await fetch(`${origin}/api/whatsapp/verification/config`, {
+            method: 'PUT',
+            headers: { ...serviceAuth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings: { attemptLimit: 4, unknownSetting: true } })
+        })
+        assert.equal(unknownConfigUpdate.status, 400)
 
         const serviceUpdate = await fetch(`${origin}/api/whatsapp/features`, {
             method: 'PUT',

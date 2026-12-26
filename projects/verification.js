@@ -10,6 +10,7 @@ const auditPath = path.join(dataDirectory, 'verification-audit.json')
 const deadLettersPath = path.join(dataDirectory, 'verification-dead-letters.json')
 const metricsPath = path.join(dataDirectory, 'verification-metrics.json')
 const phoneRatesPath = path.join(dataDirectory, 'verification-phone-rates.json')
+const configPath = path.join(dataDirectory, 'verification-config.json')
 const testSecretPath = path.join(dataDirectory, 'test-mode-secret')
 const defaultTtlSeconds = 600
 const maxTtlSeconds = 3600
@@ -38,14 +39,45 @@ const metrics = {
     lastEvent: null
 }
 
-function numberFromEnv(name, fallback, min = 0) {
+function readEnvNumber(name, fallback) {
     const value = Number.parseInt(process.env[name] || '', 10)
-    return Number.isFinite(value) && value >= min ? value : fallback
+    return Number.isSafeInteger(value) && value >= 0 ? value : fallback
 }
 
-function messageFromEnv(name, fallback) {
-    const value = process.env[name]?.trim()
-    return value || fallback
+const configSchema = {
+    attemptLimit: { type: 'integer', label: 'Wrong-code attempt limit', min: 1, max: 20, env: 'CLAREON_VERIFICATION_ATTEMPT_LIMIT', default: 5 },
+    cooldownMs: { type: 'integer', label: 'Wrong-code cooldown (ms)', min: 0, max: 60000, env: 'CLAREON_VERIFICATION_COOLDOWN_MS', default: 2000 },
+    blockDurationMs: { type: 'integer', label: 'Temporary block duration (ms)', min: 0, max: 86400000, env: 'CLAREON_VERIFICATION_BLOCK_DURATION_MS', default: 900000 },
+    concurrency: { type: 'integer', label: 'Verification concurrency', min: 1, max: 10, env: 'CLAREON_VERIFICATION_CONCURRENCY', default: 2 },
+    jitterMs: { type: 'integer|null', label: 'Verification jitter (ms)', min: 0, max: 10000, env: 'CLAREON_VERIFICATION_JITTER_MS', default: null },
+    callbackRetries: { type: 'integer', label: 'Callback retries', min: 0, max: 10, env: 'CLAREON_VERIFICATION_CALLBACK_RETRIES', default: 3 },
+    callbackRetryDelayMs: { type: 'integer', label: 'Callback retry base delay (ms)', min: 0, max: 60000, env: 'CLAREON_VERIFICATION_CALLBACK_RETRY_DELAY_MS', default: 1000 },
+    recoveryIntervalMs: { type: 'integer', label: 'Failed callback recovery interval (ms)', min: 1000, max: 3600000, env: 'CLAREON_VERIFICATION_RECOVERY_INTERVAL_MS', default: 30000 },
+    creationLimit: { type: 'integer', label: 'Requests per phone per window', min: 1, max: 100, env: 'CLAREON_VERIFICATION_CREATION_LIMIT', default: 5 },
+    creationWindowMs: { type: 'integer', label: 'Request rate-limit window (ms)', min: 1000, max: 86400000, env: 'CLAREON_VERIFICATION_CREATION_WINDOW_MS', default: 3600000 },
+    auditMaxEntries: { type: 'integer', label: 'Maximum audit entries', min: 100, max: 100000, env: 'CLAREON_VERIFICATION_AUDIT_MAX_ENTRIES', default: 5000 },
+    alertPath: { type: 'string', label: 'Backend monitoring alert path', env: 'CLAREON_VERIFICATION_ALERT_PATH', default: '/api/whatsapp/verification-alert' },
+    alertCooldownMs: { type: 'integer', label: 'Monitoring alert cooldown (ms)', min: 0, max: 86400000, env: 'CLAREON_VERIFICATION_ALERT_COOLDOWN_MS', default: 300000 },
+    alertCallbackFailureThreshold: { type: 'integer', label: 'Callback failure alert threshold', min: 1, max: 1000, env: 'CLAREON_VERIFICATION_ALERT_CALLBACK_FAILURE_THRESHOLD', default: 3 },
+    alertQueueThreshold: { type: 'integer', label: 'Queue depth alert threshold', min: 1, max: 100000, env: 'CLAREON_VERIFICATION_ALERT_QUEUE_THRESHOLD', default: 50 },
+    wrongCodeMessage: { type: 'string', label: 'Wrong-code reply', env: 'CLAREON_VERIFICATION_WRONG_CODE_MESSAGE', default: '❌ The verification code is incorrect. Please try again.' },
+    cooldownMessage: { type: 'string', label: 'Cooldown reply', env: 'CLAREON_VERIFICATION_COOLDOWN_MESSAGE', default: '❌ Please wait a moment before trying another code.' },
+    blockedMessage: { type: 'string', label: 'Blocked reply', env: 'CLAREON_VERIFICATION_BLOCKED_MESSAGE', default: '❌ Too many incorrect attempts. Please try again later.' },
+    callbackFailureMessage: { type: 'string', label: 'Callback failure reply', env: 'CLAREON_VERIFICATION_CALLBACK_FAILURE_MESSAGE', default: 'We could not complete verification right now. Please try sending your code again shortly.' },
+    successMessage: { type: 'string', label: 'Success reply', env: 'CLAREON_VERIFICATION_SUCCESS_MESSAGE', default: '✅ Your phone number has been verified.' }
+}
+
+function getConfigDefaults() {
+    return Object.fromEntries(Object.entries(configSchema).map(([key, setting]) => {
+        if (setting.type === 'string') {
+            return [key, process.env[setting.env]?.trim() || setting.default]
+        }
+        if (setting.type === 'integer|null' && process.env[setting.env] === undefined) {
+            return [key, setting.default]
+        }
+        const value = readEnvNumber(setting.env, setting.default)
+        return [key, value >= setting.min && value <= setting.max ? value : setting.default]
+    }))
 }
 
 function logEvent(level, event, details = {}) {
@@ -69,9 +101,9 @@ function wait(ms) {
 }
 
 function jitterDelay() {
-    const configured = process.env.CLAREON_VERIFICATION_JITTER_MS
-    if (configured !== undefined) return numberFromEnv('CLAREON_VERIFICATION_JITTER_MS', 0)
-    return 500 + crypto.randomInt(1001)
+    return verificationConfig.jitterMs === null
+        ? 500 + crypto.randomInt(1001)
+        : verificationConfig.jitterMs
 }
 
 function queueVerification(task) {
@@ -82,7 +114,7 @@ function queueVerification(task) {
 }
 
 function drainVerificationQueue() {
-    const concurrency = numberFromEnv('CLAREON_VERIFICATION_CONCURRENCY', 2, 1)
+    const concurrency = verificationConfig.concurrency
     while (queueActive < concurrency && verificationQueue.length) {
         const item = verificationQueue.shift()
         queueActive += 1
@@ -166,6 +198,73 @@ function readJsonObject(filePath, label) {
     }
 }
 
+function validateConfigUpdates(updates) {
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+        throw Object.assign(new Error('Configuration must be a JSON object.'), { statusCode: 400 })
+    }
+
+    for (const [key, value] of Object.entries(updates)) {
+        const setting = configSchema[key]
+        if (!setting) {
+            throw Object.assign(new Error(`Unknown verification setting: ${key}`), { statusCode: 400 })
+        }
+        if (setting.type === 'string') {
+            if (typeof value !== 'string' || !value.trim() || value.length > 500 || value.trim() !== value) {
+                throw Object.assign(new Error(`${key} must be a non-empty string of at most 500 characters without surrounding whitespace.`), { statusCode: 400 })
+            }
+            if (key === 'alertPath' && (!value.startsWith('/') || value.startsWith('//') || /[?#\\]/.test(value))) {
+                throw Object.assign(new Error('alertPath must be a same-origin absolute path without query or fragment.'), { statusCode: 400 })
+            }
+            continue
+        }
+        if (setting.type === 'integer|null' && value === null) continue
+        if (!Number.isSafeInteger(value) || value < setting.min || value > setting.max) {
+            throw Object.assign(
+                new Error(`${key} must be an integer from ${setting.min} to ${setting.max}${setting.type === 'integer|null' ? ', or null' : ''}.`),
+                { statusCode: 400 }
+            )
+        }
+    }
+    return updates
+}
+
+function loadVerificationConfig() {
+    const defaults = getConfigDefaults()
+    validateConfigUpdates(defaults)
+    const stored = readJsonObject(configPath, 'Verification configuration')
+    validateConfigUpdates(stored)
+    return { ...defaults, ...stored }
+}
+
+let verificationConfig = loadVerificationConfig()
+
+function getVerificationConfig() {
+    return {
+        settings: { ...verificationConfig },
+        schema: Object.fromEntries(Object.entries(configSchema).map(([key, setting]) => [
+            key,
+            {
+                type: setting.type,
+                label: setting.label,
+                ...(setting.min === undefined ? {} : { min: setting.min }),
+                ...(setting.max === undefined ? {} : { max: setting.max })
+            }
+        ]))
+    }
+}
+
+function updateVerificationConfig(updates) {
+    validateConfigUpdates(updates)
+    const nextConfig = { ...verificationConfig, ...updates }
+    const storedConfig = readJsonObject(configPath, 'Verification configuration')
+    saveJson(configPath, { ...storedConfig, ...updates })
+    verificationConfig = nextConfig
+    if (updates.recoveryIntervalMs !== undefined) startRecoveryTimer()
+    if (updates.auditMaxEntries !== undefined) saveAudit()
+    logEvent('info', 'configuration_updated', { settings: Object.keys(updates) })
+    return getVerificationConfig()
+}
+
 function saveJson(filePath, value) {
     fs.mkdirSync(dataDirectory, { recursive: true })
     const temporaryPath = `${filePath}.${process.pid}.tmp`
@@ -188,14 +287,19 @@ function saveMetrics() {
     saveJson(metricsPath, metrics)
 }
 
-recoveryTimer = setInterval(
-    () => void recoverFailedCallbacks(),
-    numberFromEnv('CLAREON_VERIFICATION_RECOVERY_INTERVAL_MS', 30000)
-)
-recoveryTimer.unref?.()
+function startRecoveryTimer() {
+    if (recoveryTimer) clearInterval(recoveryTimer)
+    recoveryTimer = setInterval(
+        () => void recoverFailedCallbacks(),
+        verificationConfig.recoveryIntervalMs
+    )
+    recoveryTimer.unref?.()
+}
+
+startRecoveryTimer()
 
 function saveAudit() {
-    const maxEntries = numberFromEnv('CLAREON_VERIFICATION_AUDIT_MAX_ENTRIES', 5000, 100)
+    const maxEntries = verificationConfig.auditMaxEntries
     if (audit.length > maxEntries) audit = audit.slice(-maxEntries)
     saveJson(auditPath, audit)
 }
@@ -241,8 +345,8 @@ function cleanExpiredRequests() {
 }
 
 function checkPhoneCreationRate(phoneNumber) {
-    const limit = numberFromEnv('CLAREON_VERIFICATION_CREATION_LIMIT', 5, 1)
-    const windowMs = numberFromEnv('CLAREON_VERIFICATION_CREATION_WINDOW_MS', 3600000)
+    const limit = verificationConfig.creationLimit
+    const windowMs = verificationConfig.creationWindowMs
     const now = Date.now()
     const timestamps = (phoneRates[phoneNumber] || []).filter(timestamp => timestamp > now - windowMs)
     if (timestamps.length >= limit) {
@@ -281,8 +385,7 @@ function getBackendAlertUrl() {
     if (!baseUrl || !backendToken()) return null
     try {
         const base = new URL(baseUrl)
-        const alertPath = process.env.CLAREON_VERIFICATION_ALERT_PATH || '/api/whatsapp/verification-alert'
-        const alertUrl = new URL(alertPath, base)
+        const alertUrl = new URL(verificationConfig.alertPath, base)
         if (alertUrl.origin !== base.origin) return null
         return alertUrl
     } catch {
@@ -331,11 +434,11 @@ async function sendMonitoringAlert(event, details) {
 
 function checkMonitoringThresholds() {
     if (alertInProgress) return
-    const cooldown = numberFromEnv('CLAREON_VERIFICATION_ALERT_COOLDOWN_MS', 300000)
+    const cooldown = verificationConfig.alertCooldownMs
     if (metrics.lastAlertAt && Date.now() - metrics.lastAlertAt < cooldown) return
 
-    const callbackFailures = numberFromEnv('CLAREON_VERIFICATION_ALERT_CALLBACK_FAILURE_THRESHOLD', 3, 1)
-    const queueThreshold = numberFromEnv('CLAREON_VERIFICATION_ALERT_QUEUE_THRESHOLD', 50, 1)
+    const callbackFailures = verificationConfig.alertCallbackFailureThreshold
+    const queueThreshold = verificationConfig.alertQueueThreshold
     if (metrics.callbackFailed >= callbackFailures) {
         void sendMonitoringAlert('verification_callback_failures', {
             callbackFailed: metrics.callbackFailed
@@ -511,9 +614,9 @@ function phoneFromJid(jid) {
 async function notifyBackend(request, verifiedAt) {
     if (isTestMode()) return
 
-    const retries = numberFromEnv('CLAREON_VERIFICATION_CALLBACK_RETRIES', 3)
+    const retries = verificationConfig.callbackRetries
     const attempts = retries + 1
-    const retryDelay = numberFromEnv('CLAREON_VERIFICATION_CALLBACK_RETRY_DELAY_MS', 1000)
+    const retryDelay = verificationConfig.callbackRetryDelayMs
     let lastError
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -638,29 +741,23 @@ async function processVerificationMessage(sock, message) {
         if (request.blockedUntil > now) {
             metric('blocked')
             await sendDirectMessage(sock, message.key.remoteJid, {
-                text: messageFromEnv(
-                    'CLAREON_VERIFICATION_BLOCKED_MESSAGE',
-                    '❌ Too many incorrect attempts. Please try again later.'
-                )
+                text: verificationConfig.blockedMessage
             }, { quoted: message })
             return true
         }
         if (request.cooldownUntil > now) {
             await sendDirectMessage(sock, message.key.remoteJid, {
-                text: messageFromEnv(
-                    'CLAREON_VERIFICATION_COOLDOWN_MESSAGE',
-                    '❌ Please wait a moment before trying another code.'
-                )
+                text: verificationConfig.cooldownMessage
             }, { quoted: message })
             return true
         }
 
         request.wrongAttempts = (request.wrongAttempts || 0) + 1
-        request.cooldownUntil = now + numberFromEnv('CLAREON_VERIFICATION_COOLDOWN_MS', 2000)
+        request.cooldownUntil = now + verificationConfig.cooldownMs
         metric('wrongCode')
-        const attemptLimit = numberFromEnv('CLAREON_VERIFICATION_ATTEMPT_LIMIT', 5, 1)
+        const attemptLimit = verificationConfig.attemptLimit
         if (request.wrongAttempts >= attemptLimit) {
-            request.blockedUntil = now + numberFromEnv('CLAREON_VERIFICATION_BLOCK_DURATION_MS', 900000)
+            request.blockedUntil = now + verificationConfig.blockDurationMs
             metric('blocked')
             saveRequests()
             logEvent('warn', 'attempt_limit_reached', { requestId: request.requestId, attempts: request.wrongAttempts })
@@ -669,10 +766,7 @@ async function processVerificationMessage(sock, message) {
         }
         try {
             await sendDirectMessage(sock, message.key.remoteJid, {
-                text: messageFromEnv(
-                    'CLAREON_VERIFICATION_WRONG_CODE_MESSAGE',
-                    '❌ The verification code is incorrect. Please try again.'
-                )
+                text: verificationConfig.wrongCodeMessage
             }, { quoted: message })
         } catch (error) {
             console.error(`[verification] Could not send wrong-code reply for ${request.requestId}:`, error.message)
@@ -692,10 +786,7 @@ async function processVerificationMessage(sock, message) {
             console.error(`[verification] Could not complete request ${request.requestId}:`, error.message)
             try {
                 await sendDirectMessage(sock, message.key.remoteJid, {
-                    text: messageFromEnv(
-                        'CLAREON_VERIFICATION_CALLBACK_FAILURE_MESSAGE',
-                        'We could not complete verification right now. Please try sending your code again shortly.'
-                    )
+                    text: verificationConfig.callbackFailureMessage
                 })
             } catch (sendError) {
                 console.error('[verification] Could not send retry notice:', sendError.message)
@@ -713,10 +804,7 @@ async function processVerificationMessage(sock, message) {
 
         try {
             await sendDirectMessage(sock, message.key.remoteJid, {
-                text: messageFromEnv(
-                    'CLAREON_VERIFICATION_SUCCESS_MESSAGE',
-                    '✅ Your phone number has been verified.'
-                )
+                text: verificationConfig.successMessage
             }, { quoted: message })
         } catch (sendError) {
             console.error('[verification] Verification succeeded but confirmation could not be sent:', sendError.message)
@@ -829,6 +917,8 @@ function getVerificationStatus() {
 module.exports = {
     createVerificationRequest,
     createSiteVerificationRequest,
+    getVerificationConfig,
+    updateVerificationConfig,
     getPendingCount,
     getVerificationStatus,
     getRequestStatus,
