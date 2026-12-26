@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Runtime data
+tmp/
+temp/
+
+# Session files
+session/
+baileys_store.json
+commit-msg.txt
+data/projects/
+
+
+# Environment variables
+.env
+
+# Log files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor directories and files
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+# Local tests
+tests/
